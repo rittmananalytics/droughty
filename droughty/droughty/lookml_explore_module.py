@@ -15,10 +15,10 @@ import yaml
 import git
 
 from lookml_base_dict import d2
-from lookml_base_dict import d5
 
 
 def get_all_values(nested_dictionary):
+
     
     for key,value in nested_dictionary.items():
 
@@ -39,8 +39,9 @@ def get_all_values(nested_dictionary):
 
                 "joins": [
                     {
-                    "sql_on": key1[1]+"."+key1[2]+" = "+ key+"."+key1[0],
-                    "name": key1[1]
+                    "sql_on": key1[0]+"."+key1[1]+" = "+ key1[2]+"."+key1[3],
+                    "relationship": key1[4],
+                    "name": key1[0]
                     }
 
                 ]

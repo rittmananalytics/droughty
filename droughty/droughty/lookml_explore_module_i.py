@@ -15,6 +15,7 @@ import yaml
 import git
 
 from lookml_base_dict import d2
+from lookml_base_dict import distinct_duplicate_explore_rows
 
 
 def get_all_values(nested_dictionary):
@@ -35,7 +36,7 @@ def get_all_values(nested_dictionary):
 
         for key1 in value.keys():  
 
-            if key1[0] != key or key1[0] != key1[0]:
+            if key1[0] != key1[0]:
 
                 join = {
 
@@ -51,7 +52,7 @@ def get_all_values(nested_dictionary):
 
                 yield(looker.dump(join))
 
-            if key1[0] == key1[0]:
+            if key1[0] == distinct_duplicate_explore_rows:
 
 
                 join = {

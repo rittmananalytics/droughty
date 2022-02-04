@@ -8,8 +8,8 @@ app = typer.Typer()
 
 
 @app.command()
-def dbt():
-    typer.echo(f"Founding town")
+def tests():
+    typer.echo(f"Generating dbt tests")
 
     return schema_output()
 

@@ -76,17 +76,24 @@ elif warehouse_name == 'snowflake':
 
     connection = engine.connect()
 
-    query = '''
-    select * from snowflake_sample_data.information_schema.columns;
-    '''
-
-    df = pd.read_sql(query, connection)
+    df = pd.read_sql(sql, connection)
     
     df['description'] = df['comment'].fillna('not available')
-    
+
     df1 = df.groupby(['table_name', 'column_name','data_type','description']).size().reset_index().rename(columns={0:'count'})
 
-    df2 = df1[['table_name','column_name','data_type','description']]
+    df1 = df1[['table_name','column_name','data_type','description']]
+
+    df1['data_type'] = df1['data_type'].str.replace('TIMESTAMP','timestamp')
+    df1['data_type'] = df1['data_type'].str.replace('DATE','date')
+    df1['data_type'] = df1['data_type'].str.replace('INT64','number')
+    df1['data_type'] = df1['data_type'].str.replace('FLOAT64','number')
+    df1['data_type'] = df1['data_type'].str.replace('NUMERIC','number')
+    df1['data_type'] = df1['data_type'].str.replace('NUMBER','number')
+    df1['data_type'] = df1['data_type'].str.replace('TEXT','string')
+    df1['data_type'] = df1['data_type'].str.replace('BOOL','yesno')
+
+    df2 = df1
 
     connection.close()
     engine.dispose()
@@ -98,16 +105,6 @@ for n, grp in df2.set_index(['table_name', 'column_name','data_type','descriptio
 
 d1 = df3
 
-##
-
-df4 = {n: grp.loc[n].to_dict('index')
-    
-for n, grp in explore_df.set_index(['parent_table_name','pk_table_name', 'pk_column_name','fk_table_name','fk_column_name','looker_relationship']).groupby(level='parent_table_name')}
-
-d2 = df4
-
-##
-
 def recur_dictify(frame):
     if len(frame.columns) == 1:
         if frame.values.size == 1: return frame.values[0][0]
@@ -116,5 +113,3 @@ def recur_dictify(frame):
     d = {k: recur_dictify(g.iloc[:,1:]) for k,g in grouped}
     return d
 
-
-				

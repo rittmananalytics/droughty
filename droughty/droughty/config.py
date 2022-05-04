@@ -1,146 +1,114 @@
-from google.oauth2 import service_account
 import os
 import yaml
 import git
 
-from droughty import cli_profile_path
+from cgi import test
+from dataclasses import dataclass
+from google.oauth2 import service_account
 
-## global vars
+from droughty.config_cli import Common
 
 path = os.path.expanduser('~')
 
 def get_git_root(path):
-
+    
         git_repo = git.Repo(path, search_parent_directories=True)
         git_root = git_repo.git.rev_parse("--show-toplevel")
         return (git_root)
     
+##def return_git_path():
     
-git_def_path = get_git_root(os.getcwd())
+git_path = get_git_root(os.getcwd())
 
-git_path = git_def_path
 
 ## profile vars
 
-try:
-
-    print(f"{cli_profile_path}")
+@dataclass
+class IdentifyConfigVariables(Common):
     
-#    path_source = 'local_vars'
+    path_source: str
+    profile_path: str
+    full_path: str
 
-#    path = main.cli_profile_path
+def assign_droughty_paths():
 
-#    profile_pass = os.path.join(path,"profile.yaml")
+    if Common.profile_dir != None:
 
-#    with open(profile_pass) as f:
-#        lookml_config = yaml.load(f, Loader=yaml.FullLoader)
+        IdentifyConfigVariables.profile_path = Common.profile_dir
 
-except:
+        print ("Using option path")
 
-    print("I cannot find this variable")
-
-#    path_source = 'local_vars'
-#
-#    path = os.path.expanduser('~')
-#
-#    profile_pass = os.path.join(path,".droughty/profile.yaml")
-#
-#    with open(profile_pass) as f:
-#        lookml_config = yaml.load(f, Loader=yaml.FullLoader)
-
-#except:
-#
-#    path_source = 'external_vars'
-#
-#    filename = 'profile.yaml'
-#
-#    profile_pass = os.path.join(git_path,filename)
-#
-#    with open(profile_pass) as f:
-#        lookml_config = yaml.load(f, Loader=yaml.FullLoader)
+        print (Common.profile_dir)
 
 
-## project vars 
+    else:
 
-filename = 'droughty_project.yaml'
+        path = os.path.expanduser('~')
 
-droughty_project = os.path.join(git_path,filename)
+        IdentifyConfigVariables.profile_pass = os.path.join(path,".droughty/profile.yaml")       
 
-with open(droughty_project) as f:
-    environment_project = yaml.load(f, Loader=yaml.FullLoader)
+        print ("Using default path")
 
-for key,value in environment_project.items():
+paths = assign_droughty_paths()
+
+def load_droughty_profile():
+
+        with open(IdentifyConfigVariables.profile_path) as f:
+
+            droughty_profile = yaml.load(f, Loader=yaml.FullLoader)
+
+        return droughty_profile
+
+def load_droughty_project():
+
+    filename = 'droughty_project.yaml'
+
+    droughty_project = os.path.join(git_path,filename)
+
+    with open(droughty_project) as f:
+        droughty_project = yaml.load(f, Loader=yaml.FullLoader)
+
+        return droughty_project
     
-    if key == 'profile':
+droughty_profile = load_droughty_profile()
+droughty_project = load_droughty_project()
 
-        if value in lookml_config:
+@dataclass
+class ProjectVariables:
+    
+    environment_profile: str
+    service_account_path: str
+    service_account: str
+    project: str
+    warehouse: str
+    schema: str
+    test_schemas: str
 
-            ## global vars
+    role: str
+    password: str
+    database: str
+        
+def assign_project_variables():
 
-            if path_source == 'local_vars':
+    for key, value in droughty_project.items():
 
-                warehouse_name =  lookml_config[value]['warehouse_name']
-                schema_name = lookml_config[value]['schema_name']
-                test_schemas = lookml_config[value]['test_schemas']
+        if key == 'profile':
 
-            elif path_source == 'external_vars':
+            if value in droughty_profile:
+                
+                ProjectVariables.environment_profile = droughty_project['profile']
 
-                warehouse_name =  os.environ.get("BIG_QUERY_WAREHOUSE_NAME")
-                schema_name = os.environ.get('BIG_QUERY_DATASET_DEV')
-                test_schemas = lookml_config[value]['test_schemas']
+                if IdentifyConfigVariables.path_source == 'local_vars':
 
+                    ProjectVariables.warehouse =  droughty_profile[value]['warehouse_name']
+                    ProjectVariables.schema = droughty_profile[value]['schema_name']
+                    ProjectVariables.test_schemas = droughty_profile[value]['test_schemas']
+                    
+                    ProjectVariables.project = droughty_profile[value]['project_name']
 
-            environment_profile = environment_project['profile']
-
-            if path_source == 'local_vars':
-
-                if warehouse_name == 'big_query':
-
-                    ## bigquery vars
-
-                    project_name =  lookml_config[value]['project_name']
-
-                    service_account_path = lookml_config[value]['key_file']
-                    service_account = service_account.Credentials.from_service_account_file(
-                        service_account_path,
+                    ProjectVariables.service_account_path = droughty_profile[value]['key_file']
+                    ProjectVariables.service_account = service_account.Credentials.from_service_account_file(
+                        ProjectVariables.service_account_path,
                     )
 
-                elif warehouse_name == 'snowflake':
-
-                    ## snowflake vars
-
-                    project_name = ['']
-                    snowflake_account = lookml_config[value]['account']
-                    snowflake_user = lookml_config[value]['user']
-                    snowflake_schema = lookml_config[value]['schema_name']
-                    snowflake_database = lookml_config[value]['database']
-                    snowflake_password = lookml_config[value]['password']
-                    snowflake_warehouse = lookml_config[value]['warehouse']
-                    snowflake_role = lookml_config[value]['role']
-
-            elif path_source == 'external_vars':
-
-
-                ## bigquery vars
-
-                if warehouse_name == 'big_query':
-
-                    project_name =   os.environ.get('BIG_QUERY_PROJECT_DEV')
-
-                    service_account_path = "./droughty-service-account.json"
-                    service_account = service_account.Credentials.from_service_account_file(
-                        service_account_path,
-                    )
-
-                ## snowflake vars
-
-                elif warehouse_name == 'snowflake':
-
-                    project_name = ['']
-                    snowflake_account = os.environ.get('SNOWFLAKE_ACCOUNT')
-                    snowflake_user = os.environ.get('SNOWFLAKE_USER')
-                    snowflake_schema = os.environ.get('SNOWFLAKE_SCHEMA_NAME')
-                    snowflake_database = os.environ.get('SNOWFLAKE_DATABASE')
-                    snowflake_password = os.environ.get('SNOWFLAKE_PASSWORD')
-                    snowflake_warehouse = os.environ.get('SNOWFLAKE_WAREHOUSE')
-                    snowflake_role = os.environ.get('SNOWFLAKE_ROLE')
+project_variables = assign_project_variables()                

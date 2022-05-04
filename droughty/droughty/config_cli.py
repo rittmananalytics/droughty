@@ -1,26 +1,27 @@
-"""Console script for droughty."""
-
-import typer
-import time
 from dataclasses import dataclass
+import typer
+
+import os
+import yaml
 
 app = typer.Typer()
 
 @dataclass
 class Common:
+
     profile_dir: str
 
 @app.callback()
-def common(ctx: typer.Context,
-           profile_dir: str = typer.Option(..., )):
+def profile_callback(ctx: typer.Context,
+                    profile_dir: str = typer.Option(...)
+                    ):
+    
+    print(f"Hello, my name is {profile_dir}")
 
-    typer.echo(f"Hello {profile_dir}")
-
-    DEFAULT_PROFILES_DIR = """{}""".format(profile_dir)
-
-    """Common Entry Point"""
     ctx.obj = Common(profile_dir)
 
-if __name__ == "__main__":
-    app()
+    Common.profile_dir = f" {profile_dir}"
 
+   ## Common.profile_dir = "/Users/lewischarlesbaker/.droughty/profile.yaml"
+
+cli_profile_path = profile_callback()

@@ -10,7 +10,7 @@ import pandas
 
 from droughty.droughty_core.warehouse_target import (
     create_cube_explore_sql,
-    create_base_sql
+    create_base_sql,
 )
 from droughty.droughty_core.config import (
     ProjectVariables,
@@ -75,8 +75,18 @@ def get_cube_base_dict():
         connection.close()
         engine.dispose()
 
-    wrangled_dataframe = {n: grp.loc[n].to_dict('index')
-        
-    for n, grp in wrangled_dataframe.set_index(['table_name', 'column_name','data_type','description']).groupby(level='table_name')}
+    if ProjectVariables.warehouse == 'big_query':
 
-    return(wrangled_dataframe)
+        wrangled_dataframe = {n: grp.loc[n].to_dict('index')
+            
+        for n, grp in wrangled_dataframe.set_index(['table_name', 'column_name','data_type','description','field_path','table_has_nested_paths']).groupby(level='table_name')}
+
+        return(wrangled_dataframe)
+
+    elif ProjectVariables.warehouse == 'snowflake':
+
+        wrangled_dataframe = {n: grp.loc[n].to_dict('index')
+            
+        for n, grp in wrangled_dataframe.set_index(['table_name', 'column_name','data_type','description']).groupby(level='table_name')}
+
+        return(wrangled_dataframe)

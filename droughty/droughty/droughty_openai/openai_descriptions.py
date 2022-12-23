@@ -4,13 +4,15 @@ from contextlib import redirect_stdout
 import pandas as pd
 
 from droughty.droughty_dbt.dbt_test_base_dict import get_dbt_dict
+from droughty.droughty_dbt.dbt_test_field_base import described_columns_list
 
 from droughty.droughty_core.config import (
     ExploresVariables,
+    ProjectVariables,
     IdentifyConfigVariables
 )
 
-openai.api_key = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+openai.api_key = ProjectVariables.openai_secret
 model_engine = "text-davinci-003"
 
 def _get_ans_from_response(response:openai.openai_object.OpenAIObject) -> str:
@@ -27,12 +29,7 @@ def _getter(model_engine:str = model_engine,prompt:str = "") -> str:
                           )
     return _get_ans_from_response(response)
 
-get_dbt_dict()
-
-
 def wrangle_descriptions():
-
-    #df = pd.read_csv('/Users/lewischarlesbaker/Downloads/test_columns - Sheet1.csv')
 
     df = get_dbt_dict()
 
@@ -49,48 +46,42 @@ def wrangle_descriptions():
 def list_rows(dataframe):
 
     for index, row in dataframe.iterrows():
+
+        if row['og_column_name'] not in described_columns_list:
         
-        print("{% docs "+row['og_column_name']+ " %}")
-        
-        print(_getter(prompt=row['column_name']))
-        
-        print("{% enddocs %}")
+            print("{% docs "+row['og_column_name']+ " %}")
+            
+            print(_getter(prompt=row['column_name']))
+            
+            print("{% enddocs %}")
 
 def description_output():
 
-#    if ExploresVariables.lookml_path != None:
-#
-#        path = os.path.join(IdentifyConfigVariables.git_path,ExploresVariables.lookml_path)
-#
-#    else:
-#
-#        git_path = IdentifyConfigVariables.git_path
-#
-#        rel_path = "lookml/base"
-#
-#        path = os.path.join(git_path, rel_path)
-#
-#    if not os.path.exists(path):
-#        os.makedirs(path)
-#        
-#    if ExploresVariables.lookml_path != None:
-#
-#        filename = ExploresVariables.lookml_base_filename
-#        
-#    else:
-#
-#        filename = '_base.layer'
+    if ExploresVariables.openai_field_descriptions_path != None:
 
-    git_path = IdentifyConfigVariables.git_path
+        path = os.path.join(IdentifyConfigVariables.git_path,ExploresVariables.openai_field_descriptions_path)
 
-    rel_path = "warehouse_docs"
+    else:
 
-    path = os.path.join(git_path, rel_path)
+        git_path = IdentifyConfigVariables.git_path
+
+        rel_path = "warehouse_docs"
+
+        path = os.path.join(git_path, rel_path)
 
     if not os.path.exists(path):
         os.makedirs(path)
+        
+    if ExploresVariables.openai_field_descriptions_filename != None:
 
-    filename = "field_descriptions"
+        filename = ExploresVariables.openai_field_descriptions_filename
+        
+    else:
+
+        filename = 'openai_field_descriptions'
+
+
+    path = os.path.join(git_path, rel_path)
    
     suffix = '.md'
 

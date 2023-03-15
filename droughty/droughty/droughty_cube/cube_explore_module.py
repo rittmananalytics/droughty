@@ -22,6 +22,7 @@ from droughty.droughty_core.config import (
     IdentifyConfigVariables
 )
 
+
 def get_all_values(nested_dictionary,explore_dictionary):
     
     for key,value in nested_dictionary.items():
@@ -39,14 +40,11 @@ def get_all_values(nested_dictionary,explore_dictionary):
 
                 }
 
-
                 yield(cube.dump(explore))
-        
 
                 for key1, value1 in explore_value.items(): 
 
-                    
-
+                
                     join = {
 
 
@@ -64,8 +62,7 @@ def get_all_values(nested_dictionary,explore_dictionary):
 
                     }
                     
-                    
-
+                
                     yield(cube.dump(join))
                     
                     join_end = "},"                 
@@ -116,6 +113,7 @@ def get_all_values(nested_dictionary,explore_dictionary):
                         yield(cube.dump(dimension))
                     
                 for key,value in nested_dictionary.items():
+                    
 
                     closing_syntax = "}});"
 

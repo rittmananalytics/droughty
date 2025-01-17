@@ -1,162 +1,288 @@
+from operator import add
+from typing import Annotated, Any, Dict, List, Literal
 import os
-import pandas as pd
-from io import StringIO
+import subprocess
 
-# LangChain imports
-from langchain.chat_models import ChatOpenAI
-from langchain.agents import Tool, AgentType, initialize_agent
-from langchain.tools import tool
-from langchain.schema import SystemMessage
-
-import yaml
-
-# Your project-specific config
 from droughty.droughty_core.config import ProjectVariables, droughty_assumptions
 
+import pandas as pd
+import yaml
+from io import StringIO
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
+from langsmith.run_trees import RunTree
+from langchain_core.tracers import LangChainTracer
+from langsmith import Client
 
+def get_git_root():
+    """
+    Get the root directory of the current git repository.
+    
+    Returns:
+    str: Path to the git repository root
+    """
+    try:
+        # Run git rev-parse command to get the root directory
+        git_root = subprocess.check_output(
+            ['git', 'rev-parse', '--show-toplevel'], 
+            text=True
+        ).strip()
+        return git_root
+    except subprocess.CalledProcessError:
+        raise RuntimeError("Not in a git repository")
+
+def visualize_langgraph_dag(graph, filename='langgraph_dag.mmd'):
+    """
+    Visualize the LangGraph DAG and save it as a Mermaid diagram.
+    
+    Args:
+    graph: LangGraph graph object
+    filename: Name of the output file (default: langgraph_dag.mmd)
+    
+    Returns:
+    str: Full path to the saved Mermaid diagram
+    """
+    # Get the git repository root
+    git_root = get_git_root()
+    
+    # Full path for the output file
+    output_path = os.path.join(git_root, filename)
+    
+    try:
+        # Generate Mermaid diagram as text
+        mermaid_diagram = graph.get_graph().draw_mermaid()
+        
+        # Write to file
+        with open(output_path, 'w') as f:
+            f.write(mermaid_diagram)
+        
+        print(f"LangGraph DAG diagram saved to: {output_path}")
+        return output_path
+    
+    except Exception as e:
+        print(f"Error generating LangGraph DAG diagram: {e}")
+        return None
+
+# Initialize LangSmith client and tracer
+client = Client(api_key=ProjectVariables.langsmith_secret)
+tracer = LangChainTracer(project_name=ProjectVariables.langsmith_project)
+
+# Initialize the model with tracing
+model = ChatOpenAI(
+    model="gpt-4", 
+    temperature=0,
+    openai_api_key=ProjectVariables.openai_secret,
+    callbacks=[tracer])
+
+## Define State and Models
+class ResearchState(TypedDict):
+    assumptions: str
+    parsed_yaml: Dict
+    qa_cycles: int
+    qa_results: Annotated[List[Dict[str, Any]], add]
+    final_report: str
+
+
+class QAReport(BaseModel):
+    column_name: str = Field(description="Name of the column evaluated.")
+    expectation: str = Field(description="The expectation for the column.")
+    status: Literal["met", "violated"] = Field(description="Whether the expectation was met or violated.")
+    evidence: str = Field(description="Evidence supporting the conclusion.")
+
+
+class QAOutput(BaseModel):
+    summary: str = Field(description="Summary of all QA evaluations.")
+    reports: List[QAReport] = Field(description="Detailed QA reports for each column.")
+
+
+## LLM Chain - QA Evaluation
+qa_prompt_template = ChatPromptTemplate.from_messages([
+    (
+        "system",
+        """You are a data quality evaluator. Evaluate data based on explicit expectations and generate QA reports.
+        Be thorough in your analysis and provide specific evidence for your conclusions.
+        You must use the exact expectation provided in your evaluation."""
+    ),
+    (
+        "human",
+        """Evaluate the following data:
+
+            Table: {table_name}
+            Column & Data Type: {column_types}
+            Sample Data: {sample_data}
+
+            Specific Expectation: {expectation}
+
+            Provide a QA report that explicitly addresses whether this specific expectation was met and provide concrete evidence."""
+    ),
+])
+
+qa_chain = qa_prompt_template | model.with_structured_output(QAOutput)
+
+
+## Nodes
+def load_yaml_node(state: ResearchState) -> ResearchState:
+    """
+    Load YAML assumptions and parse datasets, tables, and expectations.
+    """
+    yaml_data = yaml.dump(droughty_assumptions)
+    parsed_yaml = yaml.safe_load(yaml_data)
+    return {
+        "assumptions": yaml_data, 
+        "parsed_yaml": parsed_yaml, 
+        "qa_cycles": 0,
+        "qa_results": [], 
+        "final_report": ""
+    }
+
+
+def qa_node(state: ResearchState) -> ResearchState:
+    """
+    Evaluate each dataset and table against its expectations, generating QA reports.
+    """
+    parsed_yaml = state["parsed_yaml"]
+    project = ProjectVariables.project
+    credentials = ProjectVariables.service_account
+    
+    # Only process if we haven't done any QA cycles yet
+    if state["qa_cycles"] == 0:
+        for dataset_name, dataset_content in parsed_yaml.get("datasets", {}).items():
+            for table_name, table_content in dataset_content.get("tables", {}).items():
+                # Get columns and their expectations
+                columns_data = table_content.get("columns", {})
+                columns = list(columns_data.keys())
+                
+                # Create a mapping of column expectations
+                column_expectations = {
+                    col: data[0]["expectation"] 
+                    for col, data in columns_data.items()
+                }
+
+                # Query BigQuery
+                query = f"SELECT {', '.join(columns)} FROM `{dataset_name}.{table_name}`"
+                df = pd.read_gbq(query, project_id=project, credentials=credentials)
+
+                # Process each column with its specific expectation
+                for column, expectation in column_expectations.items():
+                    # Summarize DataFrame for this column
+                    column_types = {column: df[column].dtype}
+                    sample_data = df[[column]].to_dict(orient="records")
+
+                    # Invoke QA Chain with column-specific expectation
+                    qa_output = qa_chain.invoke(
+                        {
+                            "table_name": table_name,
+                            "column_types": column_types,
+                            "sample_data": sample_data,
+                            "expectation": expectation,
+                        }
+                    )
+
+                    state["qa_results"].extend(qa_output.reports)
+
+    return {"qa_cycles": state["qa_cycles"] + 1}
+
+def check_qa_cycles(state: ResearchState) -> Literal["qa", "summary"]:
+    """
+    Proceed to summary after one QA cycle
+    """
+    return "summary" if state["qa_cycles"] >= 1 else "qa"
+
+
+def summary_node(state: ResearchState) -> ResearchState:
+    """
+    Generate a final summary of QA results.
+    """
+    qa_results = state["qa_results"]
+    
+    # Format the report with more structure
+    violations = [r for r in qa_results if r.status == "violated"]
+    met_expectations = [r for r in qa_results if r.status == "met"]
+    
+    final_report = "QA Analysis Summary\n\n"
+    
+    if violations:
+        final_report += "Violations Found:\n"
+        for v in violations:
+            final_report += f"\nColumn: {v.column_name}\n"
+            final_report += f"Expectation: {v.expectation}\n"
+            final_report += f"Evidence: {v.evidence}\n"
+    
+    final_report += "\nMet Expectations:\n"
+    for m in met_expectations:
+        final_report += f"\nColumn: {m.column_name}\n"
+        final_report += f"Expectation: {m.expectation}\n"
+        final_report += f"Evidence: {m.evidence}\n"
+
+    return {"final_report": final_report}
+
+
+## Edges
+def check_yaml_loaded(state: ResearchState) -> Literal["qa", END]:
+    """
+    Transition to QA node if YAML assumptions are loaded; otherwise, end.
+    """
+    return "qa" if state["parsed_yaml"] else END
+
+
+def check_qa_cycles(state: ResearchState) -> Literal["qa", "summary"]:
+    """
+    Continue QA evaluation if under cycle limit, otherwise proceed to summary.
+    """
+    return "summary" if state["qa_cycles"] >= 3 else "qa"
+
+
+## Build Agent Graph
+def qa_agent_graph():
+    """
+    Build and return the QA agent graph with LangSmith integration.
+    """
+    builder = StateGraph(ResearchState)
+
+    # Define nodes
+    builder.add_node("load_yaml", load_yaml_node)
+    builder.add_node("qa", qa_node)
+    builder.add_node("summary", summary_node)
+
+    # Add edges with improved flow control
+    builder.add_edge(START, "load_yaml")
+    builder.add_conditional_edges("load_yaml", check_yaml_loaded)
+    builder.add_conditional_edges("qa", check_qa_cycles)
+    builder.add_edge("summary", END)
+
+    return builder.compile()
+
+
+## CLI Entry Point
 def qa_agent():
     """
-    A fully agentic approach:
-      1) We define Tools for reading YAML, querying BigQuery, summarizing data, etc.
-      2) We initialize a ZeroShotAgent (ReAct) with those Tools.
-      3) We instruct the Agent (via a system prompt) to:
-         - Read the YAML assumptions
-         - For each dataset/table/column, query data from BigQuery
-         - Summarize the data
-         - Compare it to the expectation
-         - Provide a final QA report
+    Entry point for the QA Agent.
     """
+    initial_state = {
+        "assumptions": "",
+        "parsed_yaml": {},
+        "qa_cycles": 0,
+        "qa_results": [],
+        "final_report": "",
+    }
 
-    #
-    # 1. Load your project secrets and set up the LLM
-    #
-    credentials = ProjectVariables.service_account
-    project = ProjectVariables.project
-    openai_api_key = ProjectVariables.openai_secret
+    print("Initialising QA Agent")
+    agent = qa_agent_graph()
+    
+    # Visualize the DAG before running
+    visualize_langgraph_dag(agent, 'droughty_qa_agent_dag.mmd')
+    
+    final_state = agent.invoke(initial_state)
 
-    llm = ChatOpenAI(
-        model_name="gpt-4",
-        openai_api_key=openai_api_key,
-        temperature=0
-    )
-
-    #
-    # 2. Define Tools
-    #
-    @tool("read_yaml_assumptions", return_direct=True)
-    def read_yaml_assumptions_tool(input_str: str) -> str:
-        """
-        Returns the YAML assumptions as a string.
-        The input_str is not used but must be present 
-        because ZeroShotAgent expects a single string argument.
-        """
-        return yaml.dump(droughty_assumptions)
-
-    @tool("query_bigquery", return_direct=True)
-    def query_bigquery_tool(query: str) -> str:
-        """
-        Executes a SQL query on BigQuery using pandas.read_gbq 
-        and returns the result as a CSV string.
-        """
-        df = pd.read_gbq(
-            query=query,
-            project_id=project,
-            credentials=credentials,
-            dialect='standard'
-        )
-        return df.to_csv(index=False)
-
-    @tool("summarize_dataframe", return_direct=True)
-    def summarize_dataframe_tool(csv_data: str) -> str:
-        """
-        Takes CSV data and returns a textual summary that 
-        the Agent can read and reason about.
-        """
-        df = pd.read_csv(StringIO(csv_data))
-        return (
-            f"Columns & dtypes:\n{df.dtypes}\n\n"
-            f"Preview (up to 5 rows):\n{df.head().to_string(index=False)}\n\n"
-            f"Row count: {len(df)}"
-        )
-
-    #
-    # 3. Initialize the Agent with these Tools
-    #
-    tools = [
-        read_yaml_assumptions_tool,
-        query_bigquery_tool,
-        summarize_dataframe_tool
-    ]
-
-    # We use ZeroShotAgent/ ReAct style for multi-step reasoning
-    agent = initialize_agent(
-        tools=tools,
-        llm=llm,
-        agent=AgentType.ZERO_SHOT_REACT_DESCRIPTION,
-        verbose=True
-    )
-
-    #
-    # 4. Provide a System Prompt
-    #
-    #    This is crucial: we explicitly instruct the Agent on 
-    #    how to parse the YAML, query BigQuery, evaluate data, etc.
-    #
-    #    The agent has:
-    #      - read_yaml_assumptions
-    #      - query_bigquery
-    #      - summarize_dataframe
-    #
-    system_instructions = """\
-You are a Data QA Agent. You have the following tools:
-
-1) read_yaml_assumptions - returns a YAML string describing:
-   datasets -> tables -> columns -> [ { expectation } ]
-
-2) query_bigquery - run a SQL query and return rows as CSV
-
-3) summarize_dataframe - summarize CSV data for analysis
-
-Your job:
-1) Read the YAML assumptions (via 'read_yaml_assumptions').
-2) Parse them to find each dataset, table, column, and expectation.
-3) For each column:
-   a) Construct a SQL query to fetch just that column from the table. 
-      (If multiple columns for the same table, you may fetch them all at once 
-       for efficiency, but you can do it column by column if you like.)
-   b) Call 'query_bigquery' with that query.
-   c) Call 'summarize_dataframe' to see a summary of the returned data.
-   d) Then check if the data meets the expectation. 
-      - If it says "Check if all emails are valid," see if any are invalid, etc.
-      - If it says "Check if all pks are unique," see if there are duplicates, etc.
-   e) Document any rows or evidence that violate the expectation.
-4) For each dataset/table/column, produce a short QA report:
-   - Summarize whether the expectation was met or not, 
-     and show any example violations or relevant statistics.
-5) Finally, produce a combined summary of all checks.
-
-Be systematic. You can make as many tool calls as you need.
-Output your final answer with the QA results.
-"""
-
-    #
-    # 5. User Prompt
-    #
-    #    We instruct the agent to "Go" / "Perform the QA"
-    #
-    user_prompt = "Please evaluate all data columns based on our YAML assumptions."
-
-    #
-    # 6. Run the Agent
-    #
-    final_answer = agent.run(f"{system_instructions}\n{user_prompt}")
-
-    #
-    # 7. Print or return the final answer
-    #
-    print("\n\n==== AGENT FINAL ANSWER ====")
-    print(final_answer)
+    print("QA Completed")
+    print("Final Report:\n", final_state["final_report"])
+    print(f"\nView traces in LangSmith project: {ProjectVariables.langsmith_project}")
+    
+    return final_state
 
 
-# Call the main function
-qa_agent()
+if __name__ == "__main__":
+    qa_agent()
